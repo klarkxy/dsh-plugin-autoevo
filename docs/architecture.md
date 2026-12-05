@@ -40,14 +40,17 @@ Host 持久状态默认位于 `<dshHome>/autoevo/`，托管源码默认位于当
 ├─ resolutions/<id>.json
 ├─ reviews/<id>.json
 ├─ installations/<id>.json
+├─ adoption-claims/<id>.json
+├─ artifacts/
+├─ trials/
 ├─ review-artifacts/review-<uuid>/
-│  └─ <package>.tgz
+│  └─ package/<package>.tgz
 └─ verifications/<uuid>/
-   ├─ observer.cordis.yml
-   └─ tool-roundtrip.jsonl
+   ├─ host-driver.cordis.yml
+   └─ host-verification.jsonl
 ```
 
-- **单 Host 进程不变量**：同一 `<dshHome>/autoevo` 状态根在任一时刻只允许一个活动 AutoEvo Host 进程；单 Host 内通过 workflow 内存锁串行同一流程，跨 boot 重启遇到未完成 `running` workflow 时仅进入 `recovery_required` 对账，绝不重放已确认动作。
+- **进程内并发与部署边界**：`withLock` 通过本进程内存 `Set` 串行同一工作流，`apply()` 不在 `<dshHome>/autoevo` 状态根上创建跨进程独占锁；部署层应保证同一状态根只运行一个活动 AutoEvo Host 进程。跨 boot 重启后在同需求重入或已提交 recovery child 结算路径中遇到旧 boot 的 `running` workflow 时，仅进入 `recovery_required` 对账，绝不重放已确认动作。
 - **权威存储与原子写入**：`cache/git` 仅为可重建传输缓存，唯一安装权威是 `<dshHome>/autoevo/review-artifacts` 下经审查和哈希绑定的 tgz。`StateStore`（`src/state/store.ts`）以临时文件 + 原子 rename 写入 JSON receipt；决定工作流协调、版本拓扑、安装或移除的读取采用严格扫描（发现损坏记录即整次失败）；任何 DSH Profile 变更前先落盘 `installState: unknown`、`installOutcome: pending` 的 provisional installation receipt。
 
 ## 5. 状态语义

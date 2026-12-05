@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
@@ -8,6 +8,22 @@ const LOCAL_PATH_RE = /(?:(?:^|[^A-Za-z0-9])[A-Za-z]:[\\/]|\/Users\/[A-Za-z0-9._
 
 function normalizePkgPath(entry: string): string {
   return entry.replace(/^\.\//, '').replace(/\/$/, '')
+}
+
+function collectMarkdownFiles(dirRel: string, out: string[]): void {
+  const absDir = join(ROOT, dirRel)
+  if (!existsSync(absDir)) return
+  for (const name of readdirSync(absDir)) {
+    if (name === 'node_modules' || name === '.git') continue
+    const rel = `${dirRel}/${name}`
+    const abs = join(ROOT, rel)
+    const st = statSync(abs)
+    if (st.isDirectory()) {
+      collectMarkdownFiles(rel, out)
+    } else if (name.endsWith('.md')) {
+      out.push(rel)
+    }
+  }
 }
 
 describe('docs hygiene', () => {
@@ -26,18 +42,15 @@ describe('docs hygiene', () => {
     }
   })
 
-  it('has no leaked machine-local paths in markdown documentation', () => {
-    const docsDir = join(ROOT, 'docs')
-    const targets = [
-      'README.md',
-      'README.en.md',
-      ...readdirSync(docsDir)
-        .filter((name) => name.endsWith('.md'))
-        .map((name) => `docs/${name}`),
-    ]
-    if (existsSync(join(ROOT, 'example/README.md'))) {
-      targets.push('example/README.md')
+  it('has no leaked machine-local paths in packaged markdown documentation', () => {
+    const targets: string[] = []
+    for (const top of ['README.md', 'README.en.md', 'CHANGELOG.md', 'SECURITY.md']) {
+      if (existsSync(join(ROOT, top))) targets.push(top)
     }
+    for (const dir of ['docs', 'skills', 'presets', 'example']) {
+      collectMarkdownFiles(dir, targets)
+    }
+    expect(targets.length).toBeGreaterThan(0)
     for (const rel of targets) {
       const abs = join(ROOT, rel)
       expect(existsSync(abs), `missing doc: ${rel}`).toBe(true)
