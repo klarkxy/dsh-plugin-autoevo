@@ -2,31 +2,67 @@
 
 [使用指南](user-guide.md) · [开发者指南](developer-guide.md) · [安全模型](security.md) · [返回 README](../README.md)
 
-本文只记录 AutoEvo 的核心架构边界与不可约减不变量；具体类型定义、Schema 与文件目录以 `src/` 源码及 `docs/assets/flowcharts/` 交互流程图为准。
+本文记录 AutoEvo 的核心架构边界、持久化布局、验证分层与状态语义；完整类型与 Schema 定义见 `src/contracts.ts`、`src/workflow/contracts.ts`、`src/state/store.ts` 及 `docs/assets/flowcharts/` 交互流程图。
 
 ## 1. 运行结构与 DSH 接缝
 
-- **边界分工**：AutoEvo 只负责能力发现、审查工作流、风险提示与证据回执；权限审批、沙箱隔离与进程执行完全由 DSH Core 承担。
-- **父子会话隔离**：**能力进化**父会话保持只读治理角色；修改候选或从零创建通过短生命周期、绑定 `cwd` 的受管子 Agent（仅加载官方 Creator 技能，禁止加载 `autoevo-plugin-creator`）执行。
-- **远端发现与绑定**：GitHub（`dsh-plugin` topic）与 npm（`dsh-plugin` keyword）发现的候选都必须映射到可核对的 GitHub 仓库与精确提交 SHA，禁止审查与安装指向不同源码快照。
+- **边界分工**：AutoEvo 只负责能力发现、审查工作流、风险提示与证据回执；权限审批、沙箱隔离与进程执行完全由 DSH Core 承担，AutoEvo 不创建第二套安全边界。
+- **父子会话隔离**：**能力进化**父会话保持只读治理角色；修改候选或从零创建通过短生命周期、绑定 `cwd` 的受管子会话执行（仅加载系统级 Creator 预设，禁止嵌套委派与越界包管理）。故障修理（`capability_repair`）走独立的显式二次确认边界。
+- **远端发现与绑定**：GitHub（`topic:dsh-plugin`）与 npm（`keywords:dsh-plugin`）发现的候选都必须映射到可核对的 GitHub 仓库与精确提交 SHA，审查产物经 `npm pack --ignore-scripts` 固定为 tgz 并绑定 SHA-256，禁止审查与安装指向不同源码快照。
+- **预设物化**：启动时（`evolutionPreset !== false`）以 staging + 原子替换将 `presets/evolution` 物化到 `<dshHome>/.agent-presets/evolution`，并通过 `src/evolution-contracts.ts` 中的 SHA-256 契约锁定，防止运行期漂移。
 
-## 2. 两道确认门
+交互概览图（点击查看 HTML 原图）：
 
-1. **Gate 1（候选选择）**：搜索返回 1–5 个候选后必须等待用户新消息确认审查目标。
-2. **Gate 2（采纳/安装/修改/创建）**：审查报告完成后必须等待用户新消息确认最终动作，禁止自动安装或隐式落盘。
+[![AutoEvo 主工作流与两道确认门](assets/flowcharts/autoevo-main-workflow.svg)](assets/flowcharts/autoevo-main-workflow.html)
 
-## 3. 受管施工与重审
+## 2. 两道确认门与受管施工
 
-- 修改或新建候选时，子 Agent 仅允许在托管工作目录内施工并产出构建与测试证据；完成后必须重新执行审查流程并重新经 Gate 2 确认方可安装。
+1. **Gate 1（候选选择）**：模型从有界候选池密封 1–5 个候选快照后，必须等待用户新消息确认审查目标（1–3 项）。
+2. **Gate 2（最终动作）**：审查结论生成后必须等待用户新消息确认 `use_this` / `modify_this` / 新建或停止，Host 校验新鲜用户回合、owner session、boot、interrupt、快照 digest 与 `POLICY_VERSION = 14`（旧 Policy 未完成记录一律拒绝恢复）。
+3. **受管施工与重审**：修改或新建候选仅允许在托管工作目录内施工（`modify` 最多两次），完成后必须重新打包审查并再次经 Gate 2 确认与独立 DSH approval 方可安装。
 
-## 4. 数据与状态
+## 3. 数据目录与并发不变量
 
-- 持久化状态、回执、版本链与诊断记录均位于插件受管数据目录（详见 `src/` 状态存储与 `src/evolution-contracts.ts` 契约定义）。
-- 运行时预设技能与契约通过 SHA-256 校验锁定，避免运行期漂移。
+Host 持久状态默认位于 `<dshHome>/autoevo/`，托管源码默认位于当前会话工作区 `.autoevo/sources/`（分别可用 `stateDir` / `sourceDir` 覆盖）：
 
-## 5. 状态语义
+```text
+<workspace>/.autoevo/
+├─ .gitignore
+├─ cache/git/<repository-hash>.git
+└─ sources/<id>/
 
-- `verified`：Host 完成预期工具往返，唯一可表述为“功能已验证”的状态。
-- `activated` / `awaiting_user_test`：已加载但缺少工具往返证据或需要人工实测。
-- `restartRequired: true`：安装未失败但需重启目标 profile 加载新 bundle。
-- `failed_absent` / `recovery_required`：安装失败或状态不可安全判定，必须先查看诊断并恢复，不得盲目重装。
+<dshHome>/autoevo/
+├─ source-control/<id>.json
+├─ workflows/<id>.json
+├─ resolutions/<id>.json
+├─ reviews/<id>.json
+├─ installations/<id>.json
+├─ review-artifacts/review-<uuid>/
+│  └─ <package>.tgz
+└─ verifications/<uuid>/
+   ├─ observer.cordis.yml
+   └─ tool-roundtrip.jsonl
+```
+
+- **单 Host 进程不变量**：同一 `<dshHome>/autoevo` 状态根在任一时刻只允许一个活动 AutoEvo Host 进程；单 Host 内通过 workflow 内存锁串行同一流程，跨 boot 重启遇到未完成 `running` workflow 时仅进入 `recovery_required` 对账，绝不重放已确认动作。
+- **权威存储与原子写入**：`cache/git` 仅为可重建传输缓存，唯一安装权威是 `<dshHome>/autoevo/review-artifacts` 下经审查和哈希绑定的 tgz。`StateStore`（`src/state/store.ts`）以临时文件 + 原子 rename 写入 JSON receipt；决定工作流协调、版本拓扑、安装或移除的读取采用严格扫描（发现损坏记录即整次失败）；任何 DSH Profile 变更前先落盘 `installState: unknown`、`installOutcome: pending` 的 provisional installation receipt。
+
+## 4. 三层机械验证与状态语义
+
+安装完成的可信门槛只有 Host 机械验证（无独立模型 verifier）。三层非失败完成态严格区分，后二者不得冒充功能已验证：
+
+| Layer | 结果 | 语义 |
+| --- | --- | --- |
+| `tool_roundtrip` passed | `verified` | Host-attested fixture 经 `ToolRuntime.execute`，预期工具全部覆盖且成功 |
+| `bundle_activation` passed | `activated` | 审查 bundle 已加载（carrier bundle 按冻结的 insert `id`+`name` 认 Fiber），无工具往返 |
+| `manual_runtime` | `awaiting_user_test` | 无 Host spawn，等待用户在目标客户端/profile 人工测试 |
+
+核心状态字段（定义见 `src/contracts.ts` 与 `src/workflow/contracts.ts`）：
+
+- `installState`：`installed` | `not_installed` | `unknown`。
+- `installOutcome`：`pending` | `verified` | `activated` | `awaiting_user_test` | `failed_absent` | `recovery_required`。
+- `verified`：仅当 Host `tool_roundtrip` 通过时为真；`taskResultMatchedExpectation` 仅作诊断字段。
+- `restartRequired`：非失败完成态已成立，但当前进程 Loader 热加载无法完整生效，需重启目标 profile 加载新 bundle。
+- `removed`：持久安装 receipt 已完成 `plugin_remove` 清理。
+
+[![AutoEvo 安装结果状态机](assets/flowcharts/autoevo-install-outcomes.svg)](assets/flowcharts/autoevo-install-outcomes.html)
