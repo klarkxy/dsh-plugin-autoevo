@@ -15,13 +15,16 @@
 
 [![AutoEvo 主工作流与两道确认门](assets/flowcharts/autoevo-main-workflow.svg)](assets/flowcharts/autoevo-main-workflow.html)
 
-## 2. 两道确认门与受管施工
+## 2. 两道确认门
 
 1. **Gate 1（候选选择）**：模型从有界候选池密封 1–5 个候选快照后，必须等待用户新消息确认审查目标（1–3 项）。
 2. **Gate 2（最终动作）**：审查结论生成后必须等待用户新消息确认 `use_this` / `modify_this` / 新建或停止，Host 校验新鲜用户回合、owner session、boot、interrupt、快照 digest 与 `POLICY_VERSION = 14`（旧 Policy 未完成记录一律拒绝恢复）。
-3. **受管施工与重审**：修改或新建候选仅允许在托管工作目录内施工（`modify` 最多两次），完成后必须重新打包审查并再次经 Gate 2 确认与独立 DSH approval 方可安装。
 
-## 3. 数据目录与并发不变量
+## 3. 受管施工与重审
+
+- 修改或新建候选仅允许在托管工作目录内施工（`modify` 最多两次），完成后必须重新打包审查并再次经 Gate 2 确认与独立 DSH approval 方可安装。
+
+## 4. 数据与状态
 
 Host 持久状态默认位于 `<dshHome>/autoevo/`，托管源码默认位于当前会话工作区 `.autoevo/sources/`（分别可用 `stateDir` / `sourceDir` 覆盖）：
 
@@ -47,7 +50,7 @@ Host 持久状态默认位于 `<dshHome>/autoevo/`，托管源码默认位于当
 - **单 Host 进程不变量**：同一 `<dshHome>/autoevo` 状态根在任一时刻只允许一个活动 AutoEvo Host 进程；单 Host 内通过 workflow 内存锁串行同一流程，跨 boot 重启遇到未完成 `running` workflow 时仅进入 `recovery_required` 对账，绝不重放已确认动作。
 - **权威存储与原子写入**：`cache/git` 仅为可重建传输缓存，唯一安装权威是 `<dshHome>/autoevo/review-artifacts` 下经审查和哈希绑定的 tgz。`StateStore`（`src/state/store.ts`）以临时文件 + 原子 rename 写入 JSON receipt；决定工作流协调、版本拓扑、安装或移除的读取采用严格扫描（发现损坏记录即整次失败）；任何 DSH Profile 变更前先落盘 `installState: unknown`、`installOutcome: pending` 的 provisional installation receipt。
 
-## 4. 三层机械验证与状态语义
+## 5. 状态语义
 
 安装完成的可信门槛只有 Host 机械验证（无独立模型 verifier）。三层非失败完成态严格区分，后二者不得冒充功能已验证：
 
